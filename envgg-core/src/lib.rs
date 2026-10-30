@@ -66,8 +66,8 @@ pub fn parse_env_line(line: &str) -> EnvLine {
         let key = trimmed[..pos].trim().to_string();
         let value = trimmed[pos + 1..].trim().to_string();
 
-        // Case: KEY=$OTHER - alias for keyring lookup
-        if let Some(val) = value.strip_prefix('$') {
+        // Case: KEY=envgg:OTHER - alias for keyring lookup
+        if let Some(val) = value.strip_prefix("envgg:") {
             let keyring_key = val.trim().to_string();
             EnvLine::Alias { key, keyring_key }
         } else {
@@ -375,13 +375,26 @@ mod tests {
 
     #[test]
     fn mixed_file() {
-        let lines = read("LOOK\nA=\"l1\nl2\"\nAL=$OTHER\n");
+        let lines = read("LOOK\nA=\"l1\nl2\"\nAL=envgg:OTHER\n");
         assert_eq!(lines.len(), 3);
         assert!(matches!(&lines[0], EnvLine::Lookup { key } if key == "LOOK"));
         assert_direct(&lines[1], "A", "l1\nl2");
         assert!(
             matches!(&lines[2], EnvLine::Alias { key, keyring_key } if key == "AL" && keyring_key == "OTHER")
         );
+    }
+
+    #[test]
+    fn dollar_value_is_literal() {
+        let lines = read("HASH=$2b$12$abc\nPRICE=$5\n");
+        assert_direct(&lines[0], "HASH", "$2b$12$abc");
+        assert_direct(&lines[1], "PRICE", "$5");
+    }
+
+    #[test]
+    fn quoted_alias_is_literal() {
+        let lines = read("A=\"envgg:OTHER\"\n");
+        assert_direct(&lines[0], "A", "envgg:OTHER");
     }
 
     #[test]

@@ -12,6 +12,9 @@ envgg-core = { path = "../envgg-core" }
 gpui = "0.2.2"
 gpui-component = "0.5.1"
 gpui-component-assets = "0.5.1"
+# Pinned: libc 0.2.190 dropped ENOATTR on Linux, which breaks xattr 0.2.3
+# (gpui -> gpui_http_client -> zed-async-tar -> xattr). Remove once xattr is fixed upstream.
+libc = "=0.2.189"
 
 # Release archives hold the binary at their root
 [package.metadata.binstall]

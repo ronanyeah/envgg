@@ -66,10 +66,15 @@ See [CLI.md](docs/CLI.md) for the full command reference.
 ## Env file format
 
 ```bash
-# comment - will be ignored
-FOO=123    [will be exported]
-APP_SECRET [will be sourced from device keyring]
-APP_SECRET=$ALIAS [ALIAS will be sourced from device keyring, and exported as APP_SECRET]
+# comment lines start with #
+# a literal value, exported as FOO
+FOO=123
+# the keyring secret APP_SECRET, exported as APP_SECRET
+APP_SECRET
+# the keyring secret PROD_DB_URL, exported as DB_URL
+DB_URL=envgg:PROD_DB_URL
+# a workaround to maintain compatibility with other parsers
+KEY=envgg:KEY
 ```
 
 Quoted values can span multiple lines:
