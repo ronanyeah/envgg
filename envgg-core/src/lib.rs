@@ -52,24 +52,32 @@ pub enum EnvLine {
     Lookup { key: String },
 }
 
-// TODO: should error for malformed entries
-pub fn parse_env_line(line: &str) -> EnvLine {
+pub fn parse_env_line(line: &str) -> anyhow::Result<EnvLine> {
     let trimmed = line.trim();
 
     // Skip empty lines and comments (lines starting with #)
     if trimmed.is_empty() || trimmed.starts_with('#') {
-        return EnvLine::Comment;
+        return Ok(EnvLine::Comment);
     }
 
     // Check for KEY=VALUE format
-    if let Some(pos) = trimmed.find('=') {
-        let key = trimmed[..pos].trim().to_string();
-        let value = trimmed[pos + 1..].trim().to_string();
+    if let Some((raw_key, raw_value)) = trimmed.split_once('=') {
+        let key = raw_key.trim();
+        let value = raw_value.trim();
+
+        anyhow::ensure!(is_valid_env_key(key), "invalid variable name '{key}'");
 
         // Case: KEY=envgg:OTHER - alias for keyring lookup
         if let Some(val) = value.strip_prefix("envgg:") {
-            let keyring_key = val.trim().to_string();
-            EnvLine::Alias { key, keyring_key }
+            let keyring_key = val.trim();
+            anyhow::ensure!(
+                is_valid_env_var_name(keyring_key),
+                "invalid secret name '{keyring_key}' in alias for '{key}'"
+            );
+            Ok(EnvLine::Alias {
+                key: key.to_string(),
+                keyring_key: keyring_key.to_string(),
+            })
         } else {
             // Case: KEY=value - direct value assignment
             // Remove quotes if present
@@ -79,15 +87,23 @@ pub fn parse_env_line(line: &str) -> EnvLine {
             {
                 value[1..value.len() - 1].to_string()
             } else {
-                value
+                value.to_string()
             };
 
-            EnvLine::Direct { key, value }
+            Ok(EnvLine::Direct {
+                key: key.to_string(),
+                value,
+            })
         }
     } else {
         // Case: KEY only (no =) - lookup from keyring
-        let key = trimmed.to_string();
-        EnvLine::Lookup { key }
+        anyhow::ensure!(
+            is_valid_env_var_name(trimmed),
+            "malformed entry '{trimmed}' (expected KEY=VALUE or an UPPER_SNAKE_CASE secret name)"
+        );
+        Ok(EnvLine::Lookup {
+            key: trimmed.to_string(),
+        })
     }
 }
 
@@ -113,13 +129,14 @@ pub fn read_env_file(path: &PathBuf) -> anyhow::Result<Vec<EnvLine>> {
     let lines: Vec<String> = reader.lines().collect::<Result<_, _>>()?;
 
     let mut parsed = Vec::new();
-    let mut iter = lines.into_iter();
+    let mut iter = lines.into_iter().enumerate();
 
-    while let Some(mut logical) = iter.next() {
+    while let Some((idx, mut logical)) = iter.next() {
+        let line_no = idx + 1;
         // Join following lines while a quoted value is still open.
         // On EOF with an unterminated quote, use what we have.
         if let Some(quote) = open_quote(&logical) {
-            for next in iter.by_ref() {
+            for (_, next) in iter.by_ref() {
                 logical.push('\n');
                 logical.push_str(&next);
                 if next.contains(quote) {
@@ -127,7 +144,7 @@ pub fn read_env_file(path: &PathBuf) -> anyhow::Result<Vec<EnvLine>> {
                 }
             }
         }
-        parsed.push(parse_env_line(&logical));
+        parsed.push(parse_env_line(&logical).with_context(|| format!("line {line_no}"))?);
     }
 
     Ok(parsed)
@@ -209,6 +226,15 @@ pub fn is_valid_env_var_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_ascii_uppercase())
         && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// POSIX env var name: starts with A-Z, a-z or `_`, then A-Z, a-z, 0-9 or `_`
+fn is_valid_env_key(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn search_attributes() -> anyhow::Result<Vec<HashMap<String, String>>> {
@@ -305,6 +331,56 @@ pub fn export_secrets(path: &Path, force: bool) -> anyhow::Result<usize> {
     io::Write::write_all(&mut file, contents.as_bytes())?;
 
     Ok(names.len())
+}
+
+/// Replaces every `KEY` and `KEY=envgg:NAME` line in `path` with `KEY="value"` from the keyring,
+/// returning the count. Everything else is left as written. All secrets are loaded
+/// before anything is written, so a failure leaves the file untouched.
+pub fn fill_env_file(path: &Path) -> anyhow::Result<usize> {
+    let original =
+        fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
+    let mut filled = String::with_capacity(original.len());
+    let mut count = 0;
+
+    let mut segments = original.split_inclusive('\n').enumerate();
+    while let Some((idx, segment)) = segments.next() {
+        let line_no = idx + 1;
+        let line = segment.trim_end_matches(['\r', '\n']);
+
+        // Lines inside a multi-line quoted value are not entries
+        if let Some(quote) = open_quote(line) {
+            filled.push_str(segment);
+            for (_, next) in segments.by_ref() {
+                filled.push_str(next);
+                if next.contains(quote) {
+                    break;
+                }
+            }
+            continue;
+        }
+
+        let (key, keyring_key) = match parse_env_line(line)
+            .with_context(|| format!("{}:{line_no}", path.display()))?
+        {
+            EnvLine::Alias { key, keyring_key } => (key, keyring_key),
+            EnvLine::Lookup { key } => (key.clone(), key),
+            _ => {
+                filled.push_str(segment);
+                continue;
+            }
+        };
+        let value = get_secret_from_keyring(&keyring_key)
+            .with_context(|| format!("failed to load secret '{keyring_key}' for '{key}'"))?;
+        filled.push_str(&format!("{key}={}", quote_env_value(&key, &value)?));
+        // Keep the original line ending
+        filled.push_str(&segment[line.len()..]);
+        count += 1;
+    }
+
+    if count > 0 {
+        fs::write(path, filled).with_context(|| format!("failed to write {}", path.display()))?;
+    }
+    Ok(count)
 }
 
 #[cfg(test)]
@@ -405,12 +481,56 @@ mod tests {
     }
 
     #[test]
+    fn fill_ignores_alias_text_inside_quoted_value() {
+        let id = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!("envgg-fill-{}-{id}", std::process::id()));
+        let contents = "A=\"l1\r\nB=envgg:X\r\nl2\"\r\n# C=envgg:Y\r\nD=1";
+        fs::write(&path, contents).unwrap();
+        assert_eq!(fill_env_file(&path).unwrap(), 0);
+        assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        fs::remove_file(&path).ok();
+    }
+
+    #[test]
     fn lone_quote_does_not_panic() {
-        assert!(matches!(parse_env_line("K=\""), EnvLine::Direct { .. }));
+        assert!(matches!(
+            parse_env_line("K=\"").unwrap(),
+            EnvLine::Direct { .. }
+        ));
     }
 
     #[test]
     fn unterminated_quote_reads_to_eof() {
         assert_eq!(read("A=\"l1\nl2\n").len(), 1);
+    }
+
+    #[test]
+    fn malformed_entries_are_rejected() {
+        for bad in [
+            "foo bar",
+            "lowercase",
+            "123",
+            "=value",
+            "foo bar=1",
+            "1BAD=1",
+            "FOO-BAR=1",
+            "KEY=envgg:",
+            "KEY=envgg:bad name",
+            "KEY=envgg:lowercase",
+        ] {
+            assert!(
+                parse_env_line(bad).is_err(),
+                "expected '{bad}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn lowercase_direct_key_is_allowed() {
+        assert_direct(
+            &parse_env_line("http_proxy=http://localhost:8080").unwrap(),
+            "http_proxy",
+            "http://localhost:8080",
+        );
     }
 }

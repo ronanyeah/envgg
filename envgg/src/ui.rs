@@ -2,21 +2,25 @@ use anyhow::Context as _;
 use envgg_core::{
     SecretInfo, add_secret_to_keyring, delete_secret_from_keyring, get_secret_from_keyring,
 };
-use gpui::{
-    App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, WindowBounds,
-    WindowOptions, div, px, size,
+use gpui_kit::{
+    assets::Assets,
+    component as gpui_component,
+    component::{
+        ActiveTheme, IconName, Root, Sizable, StyledExt, Theme, ThemeMode, TitleBar, WindowExt,
+        button::{Button, ButtonVariants},
+        h_flex,
+        input::{Input, InputState},
+        label::Label,
+        list::{List, ListDelegate, ListItem, ListState},
+        v_flex,
+    },
+    gpui,
+    gpui::{
+        App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+        IntoElement, ParentElement, Render, SharedString, Size, Styled, Window, WindowBounds,
+        WindowOptions, div, px, size,
+    },
 };
-use gpui_component::{
-    ActiveTheme, IconName, Root, Sizable, StyledExt, Theme, ThemeMode, TitleBar, WindowExt,
-    button::{Button, ButtonVariants},
-    h_flex,
-    input::{Input, InputState},
-    label::Label,
-    list::{List, ListDelegate, ListItem, ListState},
-    v_flex,
-};
-use gpui_component_assets::Assets;
 
 #[derive(IntoElement)]
 struct SecretListItem {
@@ -102,9 +106,25 @@ impl gpui::RenderOnce for SecretListItem {
                             .child({
                                 let name = name.clone();
                                 let viewer = viewer.clone();
+                                Button::new(SharedString::from(format!("copy-key-{}", name)))
+                                    .icon(IconName::Copy)
+                                    .label("Key")
+                                    .small()
+                                    .tooltip("Copy key name")
+                                    .on_click(move |_, window, cx| {
+                                        viewer.update(cx, |v, cx| {
+                                            v.handle_copy_key(name.clone(), window, cx);
+                                        });
+                                    })
+                            })
+                            .child({
+                                let name = name.clone();
+                                let viewer = viewer.clone();
                                 Button::new(SharedString::from(format!("copy-{}", name)))
                                     .icon(IconName::Copy)
+                                    .label("Value")
                                     .small()
+                                    .tooltip("Copy secret value")
                                     .on_click(move |_, window, cx| {
                                         viewer.update(cx, |v, cx| {
                                             v.handle_copy_secret(name.clone(), window, cx);
@@ -112,9 +132,23 @@ impl gpui::RenderOnce for SecretListItem {
                                     })
                             })
                             .child({
+                                let name = name.clone();
+                                let viewer = viewer.clone();
+                                Button::new(SharedString::from(format!("edit-{}", name)))
+                                    .label("Edit")
+                                    .small()
+                                    .tooltip("Edit secret")
+                                    .on_click(move |_, window, cx| {
+                                        viewer.update(cx, |v, cx| {
+                                            v.open_edit_dialog(name.clone(), window, cx);
+                                        });
+                                    })
+                            })
+                            .child({
                                 Button::new(SharedString::from(format!("delete-{}", name)))
                                     .icon(IconName::Close)
                                     .small()
+                                    .tooltip("Delete secret")
                                     .on_click(move |_, window, cx| {
                                         viewer.update(cx, |v, cx| {
                                             v.show_delete_confirmation(name.clone(), window, cx);
@@ -250,10 +284,6 @@ impl ListDelegate for SecretListDelegate {
     fn loading(&self, _: &App) -> bool {
         false
     }
-
-    fn is_eof(&self, _: &App) -> bool {
-        true
-    }
 }
 
 pub struct SecretsViewer {
@@ -285,15 +315,14 @@ impl SecretsViewer {
     ) {
         let view = cx.entity().clone();
 
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, _| {
             let name = name.clone();
             let view = view.clone();
 
-            dialog
+            alert
                 .confirm()
-                .overlay(true)
-                .overlay_closable(true)
-                .child(format!(
+                .title("Delete Secret")
+                .description(format!(
                     "Are you sure you want to delete the secret '{}'?",
                     name
                 ))
@@ -332,6 +361,13 @@ impl SecretsViewer {
                 },
             );
         task.detach();
+    }
+
+    fn handle_copy_key(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        // Write inside the click event: Wayland ignores clipboard writes that
+        // arrive after the input event they belong to.
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(name.clone()));
+        window.push_notification(format!("Key name '{}' copied to clipboard", name), cx);
     }
 
     fn handle_copy_secret(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -393,15 +429,50 @@ impl SecretsViewer {
     }
 
     fn open_add_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_secret_dialog(None, window, cx);
+    }
+
+    fn open_edit_dialog(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        match get_secret_from_keyring(&name) {
+            Ok(value) => self.open_secret_dialog(Some((name, value)), window, cx),
+            Err(e) => {
+                window.push_notification(format!("Error loading secret '{}': {}", name, e), cx);
+            }
+        }
+    }
+
+    fn open_secret_dialog(
+        &mut self,
+        existing: Option<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_edit = existing.is_some();
+        let (initial_key, initial_value) = existing.unwrap_or_default();
         let view = cx.entity().clone();
-        let new_key_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Key name (e.g., API_KEY)"));
-        let new_value_input = cx.new(|cx| InputState::new(window, cx).placeholder("Secret value"));
+        let key_input = cx.new(|cx| {
+            let state = InputState::new(window, cx).placeholder("Key name (e.g., API_KEY)");
+            if initial_key.is_empty() {
+                state
+            } else {
+                state.default_value(initial_key)
+            }
+        });
+        let value_input = cx.new(|cx| {
+            let state = InputState::new(window, cx)
+                .placeholder("Secret value")
+                .masked(true);
+            if initial_value.is_empty() {
+                state
+            } else {
+                state.default_value(initial_value)
+            }
+        });
 
         window.open_dialog(cx, move |dialog, _window, _cx| {
             let view = view.clone();
-            let key_input = new_key_input.clone();
-            let value_input = new_value_input.clone();
+            let key_input_btn = key_input.clone();
+            let value_input_btn = value_input.clone();
 
             let form_content = v_flex()
                 .gap_4()
@@ -409,32 +480,41 @@ impl SecretsViewer {
                     v_flex()
                         .gap_2()
                         .child(Label::new("Key Name"))
-                        .child(Input::new(&new_key_input)),
+                        .child(Input::new(&key_input).disabled(is_edit)),
                 )
                 .child(
                     v_flex()
                         .gap_2()
                         .child(Label::new("Secret Value"))
-                        .child(Input::new(&new_value_input)),
+                        .child(Input::new(&value_input).mask_toggle()),
                 );
 
             dialog
-                .title("Add New Secret")
-                .child(form_content)
-                .footer(move |_, _, _, _| {
-                    Self::create_add_dialog_buttons(
-                        view.clone(),
-                        key_input.clone(),
-                        value_input.clone(),
-                    )
+                .title(if is_edit {
+                    "Edit Secret"
+                } else {
+                    "Add New Secret"
                 })
+                .child(form_content)
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .children(Self::create_secret_dialog_buttons(
+                            view.clone(),
+                            key_input_btn.clone(),
+                            value_input_btn.clone(),
+                            is_edit,
+                        )),
+                )
         });
     }
 
-    fn create_add_dialog_buttons(
+    fn create_secret_dialog_buttons(
         view: Entity<Self>,
         key_input: Entity<InputState>,
         value_input: Entity<InputState>,
+        is_edit: bool,
     ) -> Vec<Button> {
         vec![
             Button::new("cancel")
@@ -442,13 +522,12 @@ impl SecretsViewer {
                 .on_click(move |_, window, cx| {
                     window.close_dialog(cx);
                 }),
-            Button::new("add")
-                .label("Add Secret")
+            Button::new("save")
+                .label(if is_edit { "Save" } else { "Add Secret" })
                 .primary()
                 .on_click(move |_, window, cx| {
                     let key = key_input.read(cx).text().to_string();
                     let value = value_input.read(cx).text().to_string();
-
 
                     if !envgg_core::is_valid_env_var_name(&key) {
                         window.push_notification(
@@ -465,17 +544,19 @@ impl SecretsViewer {
 
                     window.close_dialog(cx);
 
+                    let operation = if is_edit { "updated" } else { "added" };
                     view.update(cx, move |this, cx| {
-                        this.handle_add_secret(key, value, window, cx);
+                        this.handle_save_secret(key, value, operation, window, cx);
                     });
                 }),
         ]
     }
 
-    fn handle_add_secret(
+    fn handle_save_secret(
         &mut self,
         key: String,
         value: String,
+        operation: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -483,14 +564,14 @@ impl SecretsViewer {
             window,
             async move |view_entity, window| match add_secret_to_keyring(&key, &value) {
                 Ok(_) => {
-                    Self::refresh_secrets_with_notification(view_entity, window, key, "added")
+                    Self::refresh_secrets_with_notification(view_entity, window, key, operation)
                         .await;
                 }
                 Err(e) => {
                     Self::show_error_notification(
                         view_entity,
                         window,
-                        format!("Error adding secret: {}", e),
+                        format!("Error saving secret: {}", e),
                     )
                     .await;
                 }
@@ -582,32 +663,21 @@ impl AppRoot {
 }
 
 impl Render for AppRoot {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sheet_layer = Root::render_sheet_layer(window, cx);
-        let dialog_layer = Root::render_dialog_layer(window, cx);
-        let notification_layer = Root::render_notification_layer(window, cx);
-
-        div()
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
             .size_full()
-            .child(
-                v_flex()
-                    .size_full()
-                    .child(TitleBar::new())
-                    .child(div().flex_1().child(self.view.clone())),
-            )
-            .children(sheet_layer)
-            .children(dialog_layer)
-            .children(notification_layer)
+            .child(TitleBar::new())
+            .child(div().flex_1().child(self.view.clone()))
     }
 }
 
 pub fn open_secrets_viewer() -> anyhow::Result<()> {
     let secrets = envgg_core::list_secrets().context("failed to load secrets")?;
 
-    let app = gpui::Application::new().with_assets(Assets);
+    let app = gpui_kit::application().with_assets(Assets);
 
     app.run(move |cx| {
-        gpui_component::init(cx);
+        gpui_kit::init(cx);
 
         cx.activate(true);
 
@@ -638,12 +708,14 @@ pub fn open_secrets_viewer() -> anyhow::Result<()> {
                 ..Default::default()
             };
 
-            let window = cx.open_window(options, |window, cx| {
-                let view = SecretsViewer::view(secrets, window, cx);
-                let root = cx.new(|_cx| AppRoot::new(view));
+            let window = cx
+                .open_window(options, |window, cx| {
+                    let view = SecretsViewer::view(secrets, window, cx);
+                    let root = cx.new(|_cx| AppRoot::new(view));
 
-                cx.new(|cx| Root::new(root, window, cx))
-            })?;
+                    cx.new(|cx| Root::new(root, window, cx))
+                })
+                .await?;
 
             window.update(cx, |_, window, _| {
                 window.activate_window();

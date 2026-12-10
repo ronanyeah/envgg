@@ -9,13 +9,14 @@ This document contains the help content for the `envgg` command-line program.
 * [`envgg secrets`↴](#envgg-secrets)
 * [`envgg set`↴](#envgg-set)
 * [`envgg delete`↴](#envgg-delete)
+* [`envgg fill`↴](#envgg-fill)
 * [`envgg gui`↴](#envgg-gui)
 * [`envgg vars`↴](#envgg-vars)
 * [`envgg export`↴](#envgg-export)
 
 ## `envgg`
 
-Run commands with environment variables from .env files, with secrets resolved from the system keyring
+Run commands with environment variables with secrets resolved from the system keyring
 
 **Usage:** `envgg [OPTIONS] [ENV] -- <CMD>...
        envgg <COMMAND>`
@@ -25,6 +26,8 @@ Examples:
   envgg development -- npm start                # .env.development
   envgg p -- tsx src/index.ts                   # .env.production
   envgg --env-file .my-unique-env -- npm start  # a specific env file
+  envgg -l MY_SECRET -- npm build               # a secret from the keyring (no .env file)
+  envgg -l DB_URL=PROD_DB_URL -- npm build      # a keyring secret under another name
   envgg run p -- tsx src/index.ts               # same as without `run`
 
 Exit codes when running a command:
@@ -39,6 +42,7 @@ Exit codes when running a command:
 * `secrets` — List the secrets stored in the `envgg` namespace of the system keyring
 * `set` — Add or update a secret (the value is prompted for, or read from stdin if piped)
 * `delete` — Delete a secret
+* `fill` — Replace every `KEY` and `KEY=envgg:NAME` line in a .env file with its plaintext value from the keyring
 * `gui` — Open the GUI manager
 * `vars` — Print the variable names used by the .env files in the current folder
 * `export` — Write all secrets as plaintext to a file
@@ -54,6 +58,7 @@ Exit codes when running a command:
 ###### **Options:**
 
 * `--env-file <FILE>` — Load this env file instead of .env or .env.<ENV>
+* `-l`, `--load <NAME[=SECRET]>` — Load a secret from the keyring instead of a .env file (repeatable)
 
 
 
@@ -74,6 +79,7 @@ Run a command with the variables from a .env file (same as omitting `run`)
 ###### **Options:**
 
 * `--env-file <FILE>` — Load this env file instead of .env or .env.<ENV>
+* `-l`, `--load <NAME[=SECRET]>` — Load a secret from the keyring instead of a .env file (repeatable)
 
 
 
@@ -110,6 +116,25 @@ Delete a secret
 ###### **Options:**
 
 * `-y`, `--yes` — Delete without asking for confirmation
+
+
+
+## `envgg fill`
+
+Replace every `KEY` and `KEY=envgg:NAME` line in a .env file with its plaintext value from the keyring
+
+**Usage:** `envgg fill [OPTIONS] [ENV]`
+
+###### **Arguments:**
+
+* `<ENV>` — Environment to fill .env.<ENV>, also as d, s, p, t or l [default: .env]
+
+  Possible values: `development`, `staging`, `production`, `test`, `local`
+
+
+###### **Options:**
+
+* `--env-file <FILE>` — Fill this env file instead of .env or .env.<ENV>
 
 
 

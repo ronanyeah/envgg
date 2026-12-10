@@ -25,10 +25,12 @@ The headless build supports everything except `envgg gui`.
 Everything after `--` is the command to run. An optional environment before it picks the env file:
 
 ```bash
-envgg -- npm start                     # .env
-envgg development -- npm start         # .env.development
-envgg p -- tsx src/index.ts            # .env.production
-envgg --env-file .my-env -- npm start  # any other env file
+envgg -- npm start                         # .env
+envgg development -- npm start             # .env.development
+envgg p -- tsx src/index.ts                # .env.production
+envgg --env-file .my-env -- npm start      # any other env file
+envgg -l MY_SECRET -- npm build            # secret from the keyring (no .env file, repeatable)
+envgg -l DB_URL=PROD_DB_URL -- npm build   # alias
 ```
 
 | Environment | Short | File |
@@ -58,6 +60,7 @@ envgg gui          # open the GUI manager
 
 ```bash
 envgg vars    # list the variable names used by the .env files in this folder
+envgg fill    # replace every KEY and KEY=envgg:NAME line in .env with its plaintext keyring value
 envgg export  # write all secrets as plaintext to .env.bak (-f to overwrite)
 ```
 

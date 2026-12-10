@@ -3,18 +3,13 @@ name = "envgg"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
-description = "envgg with the GUI manager: run commands with environment variables from .env files, with secrets resolved from the system keyring"
+description = "envgg + GUI manager"
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 envgg-core = { path = "../envgg-core" }
-gpui = "0.2.2"
-gpui-component = "0.5.1"
-gpui-component-assets = "0.5.1"
-# Pinned: libc 0.2.190 dropped ENOATTR on Linux, which breaks xattr 0.2.3
-# (gpui -> gpui_http_client -> zed-async-tar -> xattr). Remove once xattr is fixed upstream.
-libc = "=0.2.189"
+gpui-kit = "0.13.0"
 
 # Release archives hold the binary at their root
 [package.metadata.binstall]
